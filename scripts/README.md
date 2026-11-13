@@ -11,7 +11,59 @@ with the fast CPU or a QuickSync/NVENC GPU, not the NAS.
 
 ---
 
+## `spacereport.py` — where did the space actually go?
+
+Start here. Read-only; it deletes nothing.
+
+```bash
+# Instant — the *arrs already know every size, no disk walk needed
+./spacereport.py --sonarr http://10.12.128.4:8989 --sonarr-key KEY \
+                 --radarr http://10.12.128.4:7878 --radarr-key KEY
+
+# Which seasons of the worst offenders are the problem
+./spacereport.py --sonarr ... --sonarr-key KEY --seasons --top 15
+
+# Bloated encodes rather than long shows: sorts by GB per episode
+./spacereport.py --sonarr ... --sonarr-key KEY --unwatched-first
+
+# What is on disk that nothing is tracking
+./spacereport.py --scan /mnt/video --scan /mnt/video2 --depth 2 \
+                 --sonarr ... --sonarr-key KEY --radarr ... --radarr-key KEY --orphans
+
+# Keep your favourites out of the report entirely
+./spacereport.py --sonarr ... --sonarr-key KEY --exclude-file ~/favourites.txt
+
+# Pipe it somewhere
+./spacereport.py --sonarr ... --sonarr-key KEY --format csv > space.csv
+```
+
+Two sources, answering different questions:
+
+- **The \*arrs** are instant, because they already track size on disk, and they
+  carry episode counts, airing status and monitored state with it.
+- **A disk walk** (`--scan`) is slow but sees what the \*arrs cannot: orphaned
+  files, old downloads, stray extras, folders from a library you moved.
+
+`--orphans` is the difference between the two, and it is usually where the
+surprises are.
+
+**Sorting by `--unwatched-first`** ranks by GB *per episode* instead of total.
+A 300-episode reality show at 3 GB each is a big number but a sane encode; a
+62-episode series at 30 GB each is a remux you could halve.
+
+**Favourites:** one title per line in a file, `#` for comments, globs allowed.
+Excluded titles are skipped but still counted, so the report tells you
+`Left alone: 3 excluded title(s), 2.5 TB` rather than quietly changing the maths.
+
+**Where to run the disk walk:** over CIFS/NFS every directory is a round trip,
+so walking a large share from another machine can take hours. Run it on the box
+that owns the disks, against the local path, if you can.
+
+---
+
 ## Which one do I want?
+
+Once `spacereport.py` has told you where the space went, these two act on it.
 
 |  | `reencode.py` | `regrab.py` |
 |---|---|---|

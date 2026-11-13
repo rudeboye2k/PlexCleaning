@@ -243,10 +243,12 @@ your entire library.
    the re-encode shortlist. The **Min GB** box filters down to large files, and the footer shows the
    total size of whatever is currently filtered — handy for finding the
    handful of remuxes eating most of a disk. Note that this view only *finds*
-   them; PlexCleaner does not transcode. Two standalone helpers in
-   [`scripts/`](scripts/README.md) act on the list: `reencode.py` transcodes to
-   HEVC with verification before replacing anything, and `regrab.py` makes
-   Radarr or Sonarr fetch a smaller release instead. Both dry-run by default.
+   them; PlexCleaner does not transcode. Three standalone helpers in
+   [`scripts/`](scripts/README.md) go further: `spacereport.py` reports where
+   the space went and finds files nothing is tracking, `reencode.py` transcodes
+   to HEVC with verification before replacing anything, and `regrab.py` makes
+   Radarr or Sonarr fetch a smaller release instead. The two that write
+   anything dry-run by default.
 
    Under each title is a row of icons linking straight to that item in each
    service that holds it, so you can check something before deleting it:
