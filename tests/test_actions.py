@@ -6,7 +6,7 @@ import json
 import pytest
 
 from plexcleaner.actions import (Executor, PlanError, build_media_steps, build_plan,
-                                 build_user_steps)
+                                 build_user_steps, selection_warnings)
 from plexcleaner.models import Step
 
 
@@ -364,3 +364,107 @@ class TestStepIsolation:
         results = Executor(cfg, db, services).execute(plan_id, confirm="DELETE", force_live=True)
         assert results["done"] == 1 and results["failed"] == 0
         assert db.query_one("SELECT status FROM plan WHERE id = ?", (plan_id,))["status"] == "done"
+
+
+class TestServiceSelection:
+    """Choosing which services a plan acts on, for items that live in several."""
+
+    def test_default_is_every_configured_service(self, movie, cfg):
+        steps = build_media_steps(movie, cfg)
+        assert {s.service for s in steps} == {"radarr", "seerr", "plex"}
+
+    def test_limiting_to_one_service(self, movie, cfg):
+        steps = build_media_steps(movie, cfg, {"seerr"})
+        assert [s.service for s in steps] == ["seerr"]
+
+    def test_excluding_the_arr_makes_plex_delete_the_files(self, movie, cfg):
+        """Nothing else would remove them, so Plex has to."""
+        steps = build_media_steps(movie, cfg, {"plex"})
+        assert [(s.service, s.action) for s in steps] == [("plex", "delete_item")]
+
+    def test_keeping_the_arr_leaves_plex_refreshing_only(self, movie, cfg):
+        steps = build_media_steps(movie, cfg, {"radarr", "plex"})
+        assert ("plex", "refresh_section") in [(s.service, s.action) for s in steps]
+
+    def test_sonarr_gates_shows_and_radarr_gates_movies(self, show, movie, cfg):
+        assert [s.service for s in build_media_steps(show, cfg, {"sonarr"})] == ["sonarr"]
+        assert build_media_steps(show, cfg, {"radarr"}) == []
+        assert [s.service for s in build_media_steps(movie, cfg, {"radarr"})] == ["radarr"]
+        assert build_media_steps(movie, cfg, {"sonarr"}) == []
+
+    def test_user_steps_can_be_limited_too(self, stale_user, cfg):
+        assert [s.service for s in build_user_steps(stale_user, cfg, {"plex"})] == ["plex"]
+        assert [s.service for s in build_user_steps(stale_user, cfg, {"seerr"})] == ["seerr"]
+
+    def test_an_empty_selection_yields_nothing(self, movie, cfg):
+        assert build_media_steps(movie, cfg, set()) == []
+
+
+class TestSelectionWarnings:
+    """A partial selection has consequences; they are stated before executing."""
+
+    def test_no_warnings_when_nothing_is_excluded(self, movie, cfg):
+        assert selection_warnings([movie], [], cfg, None) == []
+
+    def test_dropping_the_arr_but_keeping_plex_warns_about_a_dangling_entry(self, movie, cfg):
+        warnings = selection_warnings([movie], [], cfg, {"plex", "seerr"})
+        assert any("pointing at nothing" in w for w in warnings)
+        assert any("re-download" in w for w in warnings)
+
+    def test_dropping_both_warns_that_files_survive(self, movie, cfg):
+        warnings = selection_warnings([movie], [], cfg, {"seerr"})
+        assert any("files will not be deleted" in w for w in warnings)
+
+    def test_dropping_plex_warns_the_library_shows_a_ghost(self, movie, cfg):
+        warnings = selection_warnings([movie], [], cfg, {"radarr", "seerr"})
+        assert any("until Plex next scans" in w for w in warnings)
+
+    def test_dropping_seerr_warns_it_stays_unrequestable(self, movie, cfg):
+        warnings = selection_warnings([movie], [], cfg, {"radarr", "plex"})
+        assert any("cannot be re-requested" in w for w in warnings)
+
+    def test_dropping_plex_for_users_warns_access_is_kept(self, stale_user, cfg):
+        warnings = selection_warnings([], [stale_user], cfg, {"seerr"})
+        assert any("keep their library access" in w for w in warnings)
+
+
+class TestPlanWithSelection:
+    def _seed(self, db, movie):
+        scan_id = db.insert("scan", {"started_at": "2026-11-28T00:00:00+00:00",
+                                     "status": "complete"})
+        movie.verdict = "candidate"
+        return scan_id, db.insert("media_item", movie.to_row(scan_id))
+
+    def test_the_plan_records_what_it_was_limited_to(self, db, cfg, movie):
+        scan_id, row_id = self._seed(db, movie)
+        plan_id = build_plan(db, cfg, scan_id=scan_id, media_ids=[row_id],
+                             user_ids=[], services={"seerr"})
+        summary = json.loads(db.query_one("SELECT summary FROM plan WHERE id = ?",
+                                          (plan_id,))["summary"])
+        assert summary["services"] == ["seerr"]
+        assert summary["warnings"]
+
+    def test_only_the_chosen_service_is_called(self, db, cfg, movie):
+        cfg.safety.dry_run = False
+        scan_id, row_id = self._seed(db, movie)
+        plan_id = build_plan(db, cfg, scan_id=scan_id, media_ids=[row_id],
+                             user_ids=[], services={"seerr"})
+        services = FakeServices(cfg)
+        Executor(cfg, db, services).execute(plan_id, confirm="DELETE", force_live=True)
+        assert services.seerr.calls == [("delete_media", 7)]
+        assert services.radarr[0].calls == []
+        assert services.plex.calls == []
+
+    def test_a_selection_matching_nothing_explains_itself(self, db, cfg, movie):
+        scan_id, row_id = self._seed(db, movie)
+        with pytest.raises(PlanError, match="limited this plan"):
+            build_plan(db, cfg, scan_id=scan_id, media_ids=[row_id],
+                       user_ids=[], services={"sonarr"})
+
+    def test_an_unlimited_plan_records_no_restriction(self, db, cfg, movie):
+        scan_id, row_id = self._seed(db, movie)
+        plan_id = build_plan(db, cfg, scan_id=scan_id, media_ids=[row_id], user_ids=[])
+        summary = json.loads(db.query_one("SELECT summary FROM plan WHERE id = ?",
+                                          (plan_id,))["summary"])
+        assert summary["services"] is None
+        assert summary["warnings"] == []

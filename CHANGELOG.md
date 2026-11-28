@@ -7,6 +7,24 @@ The version lives in one place, `plexcleaner/__init__.py`; `pyproject.toml` read
 it from there. Tagging a release as `vX.Y.Z` makes CI publish matching image tags
 alongside `latest`, so `ghcr.io/<owner>/plexcleaner:2.0.0` pins a known build.
 
+## 2.1.0 — 2026-11-28
+
+### Added
+
+- **Choose which services a plan acts on.** An item usually lives in several
+  places at once, and you do not always want all of them touched. The Media and
+  Users pages now carry an *Act on* row — untick Sonarr to clear something from
+  Plex and Seerr while leaving the download alone, or tick only Seerr to make a
+  title requestable again without deleting anything.
+- The plan records what it was limited to, and **says what the selection leaves
+  behind** before you execute it. Excluding Sonarr while keeping Plex means Plex
+  deletes the files and Sonarr keeps an entry pointing at nothing, which its
+  import list may then re-download — so the plan says exactly that. Excluding
+  Plex means the library shows the item until its next scan. Excluding Seerr
+  means it still reads as available there.
+- Leaving every service ticked behaves exactly as before, and a selection that
+  matches nothing explains that it was the restriction rather than the rows.
+
 ## 2.0.1 — 2026-11-28
 
 ### Fixed

@@ -408,3 +408,19 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.65); }
 .table td.nowrap, .table th.sortable { white-space: nowrap; }
 /* The reason text is the one column that should absorb the slack. */
 .table td.reason { min-width: 220px; }
+
+/* Per-plan service selection ------------------------------------------ */
+.service-picker { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin: -6px 0 14px; }
+.svc-pick {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.85rem;
+  cursor: pointer;
+  padding: 3px 9px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface-2);
+}
+.svc-pick:hover { border-color: var(--muted); }
+.svc-pick:has(input:not(:checked)) { opacity: 0.45; }

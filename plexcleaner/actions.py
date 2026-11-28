@@ -45,14 +45,29 @@ class PlanItem:
 # Plan building
 # --------------------------------------------------------------------------
 
-def build_media_steps(item: MediaItem, cfg: Config) -> list[Step]:
+# The service kinds a plan can target. An *arr step carries its instance name
+# as the service, so it is gated on the kind the item belongs to.
+SERVICE_KINDS = ("sonarr", "radarr", "seerr", "plex", "tautulli")
+
+
+def _wanted(services: set[str] | None, kind: str) -> bool:
+    """None means "every configured service", which is the default."""
+    return services is None or kind in services
+
+
+def arr_kind(item: MediaItem) -> str:
+    return "sonarr" if item.kind == "show" else "radarr"
+
+
+def build_media_steps(item: MediaItem, cfg: Config,
+                      services: set[str] | None = None) -> list[Step]:
     steps: list[Step] = []
     handled_files_by_arr = False
 
-    if item.arr_instance and item.arr_id:
+    if item.arr_instance and item.arr_id and _wanted(services, arr_kind(item)):
         arr_cfg = next((c for c in cfg.sonarr + cfg.radarr if c.name == item.arr_instance), None)
         if arr_cfg and arr_cfg.enabled:
-            service = "sonarr" if item.kind == "show" else "radarr"
+            service = arr_kind(item)
             handled_files_by_arr = arr_cfg.delete_files
             steps.append(Step(
                 service=item.arr_instance,
@@ -70,7 +85,7 @@ def build_media_steps(item: MediaItem, cfg: Config) -> list[Step]:
                 ),
             ))
 
-    if cfg.seerr.enabled and item.seerr_media_id:
+    if cfg.seerr.enabled and item.seerr_media_id and _wanted(services, "seerr"):
         if cfg.seerr.delete_file_via_seerr and not handled_files_by_arr:
             steps.append(Step(
                 service="seerr",
@@ -86,7 +101,7 @@ def build_media_steps(item: MediaItem, cfg: Config) -> list[Step]:
                 description="Clear the Seerr entry so it becomes requestable again",
             ))
 
-    if cfg.plex.enabled and item.plex_rating_key:
+    if cfg.plex.enabled and item.plex_rating_key and _wanted(services, "plex"):
         if handled_files_by_arr:
             # The files are gone; just make Plex notice.
             steps.append(Step(
@@ -103,7 +118,8 @@ def build_media_steps(item: MediaItem, cfg: Config) -> list[Step]:
                 description="Delete from Plex, including files on disk",
             ))
 
-    if cfg.tautulli.enabled and cfg.tautulli.purge_history_on_delete and item.plex_rating_key:
+    if (cfg.tautulli.enabled and cfg.tautulli.purge_history_on_delete
+            and item.plex_rating_key and _wanted(services, "tautulli")):
         steps.append(Step(
             service="tautulli",
             action="purge_media_history",
@@ -114,11 +130,13 @@ def build_media_steps(item: MediaItem, cfg: Config) -> list[Step]:
     return steps
 
 
-def build_user_steps(user: UserAccount, cfg: Config) -> list[Step]:
+def build_user_steps(user: UserAccount, cfg: Config,
+                     services: set[str] | None = None) -> list[Step]:
     steps: list[Step] = []
     rules = cfg.rules.users
 
-    if cfg.seerr.enabled and rules.remove_from_seerr and user.seerr_user_id:
+    if (cfg.seerr.enabled and rules.remove_from_seerr and user.seerr_user_id
+            and _wanted(services, "seerr")):
         steps.append(Step(
             service="seerr",
             action="delete_user",
@@ -126,7 +144,8 @@ def build_user_steps(user: UserAccount, cfg: Config) -> list[Step]:
             description="Delete the Seerr account and its request history",
         ))
 
-    if cfg.plex.enabled and rules.plex_action != "none" and user.username:
+    if (cfg.plex.enabled and rules.plex_action != "none" and user.username
+            and _wanted(services, "plex")):
         if rules.plex_action == "unshare":
             if user.has_plex_share:
                 steps.append(Step(
@@ -143,7 +162,8 @@ def build_user_steps(user: UserAccount, cfg: Config) -> list[Step]:
                 description="Remove the sharing relationship entirely",
             ))
 
-    if cfg.tautulli.enabled and rules.remove_from_tautulli and user.tautulli_user_id:
+    if (cfg.tautulli.enabled and rules.remove_from_tautulli and user.tautulli_user_id
+            and _wanted(services, "tautulli")):
         steps.append(Step(
             service="tautulli",
             action="delete_user",
@@ -152,6 +172,48 @@ def build_user_steps(user: UserAccount, cfg: Config) -> list[Step]:
         ))
 
     return steps
+
+
+def selection_warnings(items: list[MediaItem], users: list[UserAccount],
+                       cfg: Config, services: set[str] | None) -> list[str]:
+    """What a partial service selection will leave behind.
+
+    Excluding a service does not make its copy of the item disappear, and the
+    consequences differ by which one you drop. These are stated up front rather
+    than discovered afterwards.
+    """
+    if services is None:
+        return []
+    out: list[str] = []
+
+    arr_items = [i for i in items if i.arr_instance and i.arr_id]
+    dropped_arr = [i for i in arr_items if not _wanted(services, arr_kind(i))]
+    if dropped_arr and _wanted(services, "plex"):
+        out.append(
+            f"{len(dropped_arr)} item(s) are managed by Sonarr/Radarr, which you have "
+            f"excluded. Plex will delete the files instead, leaving the *arr with an "
+            f"entry pointing at nothing — and its import list may re-download them.")
+    elif dropped_arr:
+        out.append(
+            f"{len(dropped_arr)} item(s) are managed by Sonarr/Radarr, which you have "
+            f"excluded, and Plex is excluded too. Their files will not be deleted.")
+
+    kept_arr = [i for i in arr_items if _wanted(services, arr_kind(i))]
+    if kept_arr and not _wanted(services, "plex") and cfg.plex.enabled:
+        out.append(
+            f"Plex is excluded, so {len(kept_arr)} item(s) will still appear in your "
+            f"library until Plex next scans and notices the files are gone.")
+
+    seerr_items = [i for i in items if i.seerr_media_id]
+    if seerr_items and not _wanted(services, "seerr") and cfg.seerr.enabled:
+        out.append(
+            f"Seerr is excluded, so {len(seerr_items)} item(s) will still show as "
+            f"available there and cannot be re-requested.")
+
+    if users and not _wanted(services, "plex") and cfg.plex.enabled:
+        out.append(f"Plex is excluded, so {len(users)} user(s) keep their library access.")
+
+    return out
 
 
 def _row_to_media(row) -> MediaItem:
@@ -220,12 +282,15 @@ def _row_to_user(row) -> UserAccount:
 
 
 def build_plan(db: Database, cfg: Config, *, scan_id: int, media_ids: list[int],
-               user_ids: list[int], created_by: str = "web") -> int:
+               user_ids: list[int], created_by: str = "web",
+               services: set[str] | None = None) -> int:
     """Turn selected candidate rows into a stored, reviewable plan."""
     if not media_ids and not user_ids:
         raise PlanError("Nothing selected — pick at least one item or user.")
 
     items: list[PlanItem] = []
+    planned_media: list[MediaItem] = []
+    planned_users: list[UserAccount] = []
 
     if media_ids:
         marks = ",".join("?" for _ in media_ids)
@@ -239,10 +304,11 @@ def build_plan(db: Database, cfg: Config, *, scan_id: int, media_ids: list[int],
             if item.verdict == "protected" or item.ref in protected:
                 log.warning("refusing to plan protected item %s", item.ref)
                 continue
-            steps = build_media_steps(item, cfg)
+            steps = build_media_steps(item, cfg, services)
             if not steps:
                 log.warning("no actionable steps for %s — skipping", item.ref)
                 continue
+            planned_media.append(item)
             items.append(PlanItem("media", f"{item.title} ({item.year or '?'})",
                                   item.ref, item.size_bytes, steps, item.snapshot()))
 
@@ -258,19 +324,24 @@ def build_plan(db: Database, cfg: Config, *, scan_id: int, media_ids: list[int],
             if user.verdict == "protected" or user.ref in protected:
                 log.warning("refusing to plan protected user %s", user.ref)
                 continue
-            steps = build_user_steps(user, cfg)
+            steps = build_user_steps(user, cfg, services)
             if not steps:
                 log.warning("no actionable steps for user %s — skipping", user.ref)
                 continue
+            planned_users.append(user)
             items.append(PlanItem("user", user.username, user.ref, 0, steps, user.snapshot()))
 
     if not items:
-        raise PlanError(
-            "Nothing actionable. The selected rows are either protected or have no "
-            "matching entry in any enabled service."
-        )
+        detail = ("Nothing actionable. The selected rows are either protected or have no "
+                  "matching entry in any enabled service.")
+        if services is not None:
+            detail += (f" You limited this plan to {', '.join(sorted(services)) or 'no services'} "
+                       f"— widening that may help.")
+        raise PlanError(detail)
 
     summary = {
+        "services": sorted(services) if services is not None else None,
+        "warnings": selection_warnings(planned_media, planned_users, cfg, services),
         "media_count": sum(1 for i in items if i.kind == "media"),
         "user_count": sum(1 for i in items if i.kind == "user"),
         "total_bytes": sum(i.size_bytes for i in items),

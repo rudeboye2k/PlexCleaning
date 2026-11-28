@@ -1,6 +1,8 @@
 """Web layer: the network guard and auth are what keep this thing internal."""
 from __future__ import annotations
 
+import json
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -449,7 +451,17 @@ class TestLinksWithoutARescan:
     def test_services_flags_tell_the_ui_what_is_configured(self, store, db, cfg, movie):
         self._legacy_row(db, movie)
         services = client_for(store, db).get("/api/media").json()["services"]
-        assert services == {"plex": True, "tautulli": True, "arr": True, "seerr": True}
+        assert services == {
+            "plex": True, "arr": True, "sonarr": True, "radarr": True, "seerr": True,
+            # Tautulli has nothing to do for media unless history purging is on.
+            "tautulli": False,
+        }
+
+    def test_tautulli_is_offered_once_history_purging_is_enabled(self, store, db, cfg, movie):
+        self._legacy_row(db, movie)
+        store.save({"tautulli": {"purge_history_on_delete": True}})
+        services = client_for(store, db).get("/api/media").json()["services"]
+        assert services["tautulli"] is True
 
     def test_unmatched_item_reports_no_arr(self, store, db, cfg, movie):
         """So the missing icon is explained rather than silent."""
@@ -642,3 +654,62 @@ class TestExecuteDoesNotFiveHundred:
         c.post(f"/api/plans/{plan_id}/execute", headers=csrf(c),
                json={"live": True, "confirm": "DELETE"})
         assert c.get(f"/plans/{plan_id}").status_code == 200
+
+
+class TestServiceSelectionApi:
+    def _seed(self, db, movie):
+        scan_id = db.insert("scan", {"started_at": "2026-11-28T00:00:00+00:00",
+                                     "status": "complete"})
+        movie.verdict = "candidate"
+        return db.insert("media_item", movie.to_row(scan_id))
+
+    def test_a_plan_can_be_limited_to_chosen_services(self, store, db, cfg, movie):
+        row_id = self._seed(db, movie)
+        c = authorized(store, db)
+        res = c.post("/api/plans", headers=csrf(c),
+                     json={"media_ids": [row_id], "user_ids": [], "services": ["seerr"]})
+        assert res.status_code == 200
+        plan_id = res.json()["plan_id"]
+        steps = json.loads(db.query_one(
+            "SELECT steps FROM plan_item WHERE plan_id = ?", (plan_id,))["steps"])
+        assert [s["service"] for s in steps] == ["seerr"]
+
+    def test_omitting_services_keeps_the_old_behaviour(self, store, db, cfg, movie):
+        row_id = self._seed(db, movie)
+        c = authorized(store, db)
+        plan_id = c.post("/api/plans", headers=csrf(c),
+                         json={"media_ids": [row_id], "user_ids": []}).json()["plan_id"]
+        steps = json.loads(db.query_one(
+            "SELECT steps FROM plan_item WHERE plan_id = ?", (plan_id,))["steps"])
+        assert {s["service"] for s in steps} == {"radarr", "seerr", "plex"}
+
+    def test_an_all_invalid_selection_is_rejected(self, store, db, cfg, movie):
+        row_id = self._seed(db, movie)
+        c = authorized(store, db)
+        res = c.post("/api/plans", headers=csrf(c),
+                     json={"media_ids": [row_id], "user_ids": [], "services": ["nonsense"]})
+        assert res.status_code == 400
+        assert "at least one" in res.json()["error"]
+
+    def test_unknown_names_are_dropped_but_valid_ones_honoured(self, store, db, cfg, movie):
+        row_id = self._seed(db, movie)
+        c = authorized(store, db)
+        res = c.post("/api/plans", headers=csrf(c),
+                     json={"media_ids": [row_id], "user_ids": [],
+                           "services": ["seerr", "nonsense"]})
+        assert res.status_code == 200
+
+    def test_the_plan_page_renders_the_warnings(self, store, db, cfg, movie):
+        row_id = self._seed(db, movie)
+        c = authorized(store, db)
+        plan_id = c.post("/api/plans", headers=csrf(c),
+                         json={"media_ids": [row_id], "user_ids": [],
+                               "services": ["plex"]}).json()["plan_id"]
+        page = c.get(f"/plans/{plan_id}").text
+        assert "leaves something behind" in page
+        assert "pointing at nothing" in page
+
+    def test_users_endpoint_reports_configured_services(self, store, db, cfg):
+        body = client_for(store, db).get("/api/users").json()
+        assert body["services"] == {"plex": True, "seerr": True, "tautulli": True}
+        assert body["plex_action"] == "unshare"

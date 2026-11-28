@@ -15,6 +15,19 @@
     {{ plan_summary.get('step_count', 0) }} service call(s).
   </p>
 
+  {% if plan_summary.get('services') %}
+  <p class="muted small">
+    Limited to: {% for s in plan_summary['services'] %}<span class="tag">{{ s }}</span> {% endfor %}
+  </p>
+  {% endif %}
+
+  {% if plan_summary.get('warnings') %}
+  <div class="callout callout-warn">
+    <strong>This selection leaves something behind:</strong>
+    <ul>{% for w in plan_summary['warnings'] %}<li>{{ w }}</li>{% endfor %}</ul>
+  </div>
+  {% endif %}
+
   {% set run = plan_summary.get('execution') %}
   {% if run %}
   <div class="card {{ 'warn' if run.get('failed') else 'ok-box' }}">

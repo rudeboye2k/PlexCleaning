@@ -19,7 +19,8 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from .. import __version__
-from ..actions import Executor, PlanError, build_plan, cancel_plan
+from ..actions import (SERVICE_KINDS, Executor, PlanError, build_plan,
+                       cancel_plan)
 from ..clients import ClientError, PlexClient, SeerrClient, TautulliClient
 from ..clients.arr import RadarrClient, SonarrClient
 from ..config import Config, ConfigError
@@ -523,8 +524,14 @@ def create_app(store: SettingsStore, db: Database) -> FastAPI:
             # *arr to be missing from, rather than nagging people without one.
             "services": {
                 "plex": cfg.plex.enabled,
-                "tautulli": cfg.tautulli.enabled,
+                # Only offer Tautulli where it would actually do something:
+                # media steps exist for it solely to purge history.
+                "tautulli": cfg.tautulli.enabled and cfg.tautulli.purge_history_on_delete,
+                # `arr` is the any-of flag the "not in *arr" tag uses; the two
+                # specific ones drive the per-plan service picker.
                 "arr": any(a.enabled for a in cfg.all_arrs()),
+                "sonarr": any(a.enabled for a in cfg.sonarr),
+                "radarr": any(a.enabled for a in cfg.radarr),
                 "seerr": cfg.seerr.enabled,
             },
             "items": [_media_json(r, linker) for r in rows],
@@ -535,16 +542,25 @@ def create_app(store: SettingsStore, db: Database) -> FastAPI:
 
     @app.get("/api/users")
     def api_users(verdict: str = "candidate"):
+        cfg = store.current()
+        service_flags = {"plex": cfg.plex.enabled, "seerr": cfg.seerr.enabled,
+                         "tautulli": cfg.tautulli.enabled}
         scan = db.latest_scan()
         if not scan:
-            return {"items": [], "scan_id": None}
+            return {"items": [], "scan_id": None, "services": service_flags,
+                    "plex_action": cfg.rules.users.plex_action}
         if verdict and verdict != "all":
             rows = db.query("SELECT * FROM user_account WHERE scan_id = ? AND verdict = ? "
                             "ORDER BY last_seen_at ASC", (scan["id"], verdict))
         else:
             rows = db.query("SELECT * FROM user_account WHERE scan_id = ? ORDER BY last_seen_at ASC",
                             (scan["id"],))
-        return {"scan_id": scan["id"], "items": [_user_json(r) for r in rows]}
+        return {
+            "scan_id": scan["id"],
+            "items": [_user_json(r) for r in rows],
+            "services": service_flags,
+            "plex_action": cfg.rules.users.plex_action,
+        }
 
     # -- plans ------------------------------------------------------------
     @app.post("/api/plans")
@@ -553,12 +569,23 @@ def create_app(store: SettingsStore, db: Database) -> FastAPI:
         scan = db.latest_scan()
         if not scan:
             return JSONResponse({"error": "no completed scan yet"}, status_code=400)
+        # An explicit list limits the plan to those services; omitting it keeps
+        # the old behaviour of acting on everything configured.
+        raw = body.get("services")
+        services = None
+        if isinstance(raw, list):
+            services = {str(x).lower() for x in raw if str(x).lower() in SERVICE_KINDS}
+            if not services:
+                return JSONResponse(
+                    {"error": "No valid services selected. Choose at least one of: "
+                              + ", ".join(SERVICE_KINDS)}, status_code=400)
         try:
             plan_id = build_plan(
                 db, store.current(),
                 scan_id=int(body.get("scan_id") or scan["id"]),
                 media_ids=[int(i) for i in body.get("media_ids", [])],
                 user_ids=[int(i) for i in body.get("user_ids", [])],
+                services=services,
             )
         except PlanError as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)

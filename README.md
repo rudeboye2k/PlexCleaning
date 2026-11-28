@@ -266,7 +266,10 @@ your entire library.
    can resolve — a Docker alias like `http://plex:32400` — the link will not
    open from your laptop. Use addresses your browser can reach too; an IP and
    port is the safe choice.
-4. **Build deletion plan.** Shows the exact service calls, in order.
+4. **Build deletion plan.** The *Act on* row above the table chooses which
+   services the plan touches — all of them by default. Untick one and the plan
+   tells you what that leaves behind before you run it. The plan then shows the
+   exact service calls, in order.
 5. **Run simulation.** Confirms every call would succeed, changes nothing.
 6. When you trust it: turn off dry run in Settings, return to a plan, type the
    confirmation phrase, execute.

@@ -27,6 +27,8 @@
     <button id="btn-plan" class="btn btn-primary" disabled>Build removal plan</button>
   </div>
 
+  <div id="service-picker" class="service-picker"></div>
+
   <div id="table-wrap"><p class="muted">Loading…</p></div>
 </section>
 {% endblock %}
@@ -40,6 +42,7 @@ async function load() {
   if (!data) return;
   state.rows = data.items;
   state.scanId = data.scan_id;
+  renderServicePicker(data.services || {}, ['seerr', 'plex', 'tautulli']);
   render();
 }
 
@@ -64,6 +67,29 @@ function render() {
     });
   }
   updateSelection();
+}
+
+// Which services a plan should act on. All configured ones by default; the
+// user can narrow it when an item lives in several places.
+const SERVICE_LABELS = {sonarr: '📺 Sonarr', radarr: '🍿 Radarr', seerr: '🎟️ Seerr',
+                        plex: '🎬 Plex', tautulli: '📊 Tautulli'};
+
+function renderServicePicker(available, order) {
+  const box = document.getElementById('service-picker');
+  if (!box) return;
+  const on = order.filter(k => available[k]);
+  if (!on.length) { box.innerHTML = ''; return; }
+  box.innerHTML = '<span class="muted small">Act on:</span> ' + on.map(k =>
+    `<label class="svc-pick" title="Include ${esc(SERVICE_LABELS[k])} in the plan">
+       <input type="checkbox" value="${k}" checked> ${esc(SERVICE_LABELS[k])}
+     </label>`).join('');
+}
+
+function selectedServices() {
+  const boxes = [...document.querySelectorAll('#service-picker input[type=checkbox]')];
+  if (!boxes.length) return null;                     // nothing configured
+  const chosen = boxes.filter(b => b.checked).map(b => b.value);
+  return chosen.length === boxes.length ? null : chosen;   // all = no restriction
 }
 
 function rowHtml(r) {
@@ -104,6 +130,7 @@ document.getElementById('select-all').onchange = (e) => {
 document.getElementById('btn-plan').onclick = async () => {
   const res = await api('/api/plans', {method: 'POST', body: JSON.stringify({
     scan_id: state.scanId, media_ids: [], user_ids: [...state.selected],
+    services: selectedServices(),
   })});
   if (res) location.href = '/plans/' + res.plan_id;
 };
