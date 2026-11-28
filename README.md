@@ -458,6 +458,15 @@ only knows about the owner's playback.
 **Changing an environment variable does nothing.** A saved setting is shadowing
 it. The Settings page lists which ones and offers a reset.
 
+**A plan step failed, or execution returned an error.** Open the **Audit**
+page and look for the step with a red result — it names the service, the
+action and the reason. A user step most often fails because Plex no longer
+recognises the username stored at scan time; the error then lists the names
+Plex does recognise, so a mismatch is visible. Failing a step never leaves the
+plan half-applied: later steps for that item are skipped, so nothing is
+removed from Tautulli or Seerr when the Plex side did not happen. Re-scan and
+build a fresh plan once the cause is fixed.
+
 **Plex deletion returns 401.** Enable *Allow media deletion* in Plex → Settings
 → Library. Not needed if Sonarr/Radarr manage every title.
 

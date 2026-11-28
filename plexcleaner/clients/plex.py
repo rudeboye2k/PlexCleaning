@@ -224,13 +224,53 @@ class PlexClient(HttpClient):
             "title": getattr(acct, "title", "") or "",
         }
 
+    def _find_user(self, username: str):
+        """Look a user up on plex.tv, translating plexapi's own exceptions.
+
+        plexapi raises NotFound/BadRequest/Unauthorized, none of which the
+        caller knows about, so they are turned into our ClientError here.
+        """
+        try:
+            return self.account.user(username)
+        except ClientError:
+            raise
+        except Exception as exc:
+            raise ClientError(
+                self.service,
+                f"could not find Plex user {username!r} on your account "
+                f"({type(exc).__name__}: {exc}). They may have already been removed, "
+                f"or Plex may know them under a different name. "
+                f"Plex currently lists: {self._known_usernames()}",
+            ) from exc
+
+    def _known_usernames(self, limit: int = 25) -> str:
+        """Names plex.tv actually recognises, to make a mismatch obvious."""
+        try:
+            names = []
+            for user in self.account.users():
+                label = (getattr(user, "username", "") or getattr(user, "title", "")
+                         or getattr(user, "email", ""))
+                if label:
+                    names.append(str(label))
+        except Exception:                        # noqa: BLE001 - diagnostics only
+            return "(could not list users)"
+        if not names:
+            return "(no shared users)"
+        shown = ", ".join(sorted(names)[:limit])
+        return shown + (f", and {len(names) - limit} more" if len(names) > limit else "")
+
     def unshare(self, username: str) -> dict[str, Any]:
         """Revoke this server's libraries from a user, keeping the friendship."""
         machine_id = self.machine_id
-        user = self.account.user(username)
+        user = self._find_user(username)
         for share in getattr(user, "servers", []) or []:
             if str(getattr(share, "machineIdentifier", "")) == machine_id:
-                share.delete()
+                try:
+                    share.delete()
+                except Exception as exc:
+                    raise ClientError(self.service,
+                                      f"Plex refused to revoke the share for {username!r}: "
+                                      f"{type(exc).__name__}: {exc}") from exc
                 return {"unshared": username, "machine_id": machine_id}
         # No share object to delete — fall back to removing every shared section.
         server = next(
@@ -239,13 +279,25 @@ class PlexClient(HttpClient):
         )
         if server is None:
             return {"unshared": username, "note": "user had no share on this server"}
-        self.account.updateFriend(user, server, sections=[], removeSections=True)
+        try:
+            self.account.updateFriend(user, server, sections=[], removeSections=True)
+        except Exception as exc:
+            raise ClientError(self.service,
+                              f"Plex refused to remove shared libraries for {username!r}: "
+                              f"{type(exc).__name__}: {exc}") from exc
         return {"unshared": username, "machine_id": machine_id, "via": "updateFriend"}
 
     def remove_friend(self, username: str) -> dict[str, Any]:
-        user = self.account.user(username)
-        if getattr(user, "home", False):
-            self.account.removeHomeUser(user)
-            return {"removed_home_user": username}
-        self.account.removeFriend(user)
+        user = self._find_user(username)
+        try:
+            if getattr(user, "home", False):
+                self.account.removeHomeUser(user)
+                return {"removed_home_user": username}
+            self.account.removeFriend(user)
+        except ClientError:
+            raise
+        except Exception as exc:
+            raise ClientError(self.service,
+                              f"Plex refused to remove {username!r}: "
+                              f"{type(exc).__name__}: {exc}") from exc
         return {"removed_friend": username}

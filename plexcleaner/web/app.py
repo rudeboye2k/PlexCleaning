@@ -573,6 +573,15 @@ def create_app(store: SettingsStore, db: Database) -> FastAPI:
                                     force_live=bool(body.get("live", False)))
         except PlanError as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
+        except Exception as exc:
+            # Should not happen now that each step is isolated, but a bare 500
+            # tells the user nothing; give them something actionable.
+            log.exception("plan %s aborted", plan_id)
+            return JSONResponse(
+                {"error": f"Execution aborted: {type(exc).__name__}: {exc}. "
+                          f"The plan is marked failed; see the Audit log for the step."},
+                status_code=500,
+            )
         finally:
             executor.services.close()
 

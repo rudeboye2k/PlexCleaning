@@ -354,6 +354,18 @@ class Executor:
 
         self.db.execute("UPDATE plan SET status = 'executing', dry_run = ? WHERE id = ?",
                         (int(dry_run), plan_id))
+        # Anything that escapes below would otherwise leave the plan stuck as
+        # 'executing', which preflight refuses, making it impossible to retry.
+        try:
+            return self._run_items(plan_id, dry_run=dry_run, actor=actor)
+        except Exception:
+            self.db.execute("UPDATE plan SET status = 'failed', executed_at = ? WHERE id = ?",
+                            (utcnow(), plan_id))
+            self.db.audit(service="plan", action="execute_aborted", target=f"plan:{plan_id}",
+                          actor=actor, dry_run=dry_run, ok=False, plan_id=plan_id)
+            raise
+
+    def _run_items(self, plan_id: int, *, dry_run: bool, actor: str) -> dict[str, Any]:
         self.db.audit(service="plan", action="execute_start", target=f"plan:{plan_id}", actor=actor,
                       dry_run=dry_run, ok=True, plan_id=plan_id)
 
@@ -437,11 +449,18 @@ class Executor:
             self.db.audit(service=step.service, action=step.action, target=step.target, actor=actor,
                           dry_run=False, ok=True, plan_id=plan_id, detail=detail)
             return {"step": label, "ok": True, "dry_run": False, "detail": detail}
-        except (ClientError, PlanError, ValueError) as exc:
-            log.error("step failed: %s -> %s", label, exc)
+        except Exception as exc:
+            # Deliberately broad. A step talks to third-party clients — plexapi
+            # raises its own exception types, and a library can always surprise
+            # us. Letting one escape used to abort the whole run with a 500 and
+            # strand the plan mid-execution, which is far worse than recording
+            # the step as failed and carrying on.
+            detail = f"{type(exc).__name__}: {exc}" if not isinstance(
+                exc, (ClientError, PlanError)) else str(exc)
+            log.exception("step failed: %s", label)
             self.db.audit(service=step.service, action=step.action, target=step.target, actor=actor,
-                          dry_run=False, ok=False, plan_id=plan_id, detail={"error": str(exc)})
-            return {"step": label, "ok": False, "dry_run": False, "error": str(exc)}
+                          dry_run=False, ok=False, plan_id=plan_id, detail={"error": detail})
+            return {"step": label, "ok": False, "dry_run": False, "error": detail}
 
     def _dispatch(self, step: Step) -> dict[str, Any]:
         """Route one step to the client that performs it."""

@@ -599,3 +599,46 @@ class TestCodecAndBitrate:
     def test_available_codecs_are_listed_for_the_dropdown(self, library):
         _, body = self.fetch(library)
         assert set(body["codecs"]) == {"h264", "hevc", "av1"}
+
+
+class TestExecuteDoesNotFiveHundred:
+    """Regression: a plexapi exception from one step returned HTTP 500."""
+
+    def _plan(self, db, cfg, store, stale_user):
+        from plexcleaner.actions import build_plan
+        store.save({"safety": {"dry_run": False}})
+        scan_id = db.insert("scan", {"started_at": "2026-11-28T00:00:00+00:00",
+                                     "status": "complete"})
+        stale_user.verdict = "candidate"
+        row_id = db.insert("user_account", stale_user.to_row(scan_id))
+        return build_plan(db, store.current(), scan_id=scan_id, media_ids=[], user_ids=[row_id])
+
+    def test_a_failing_plex_step_returns_200_with_the_failure(self, store, db, cfg,
+                                                              stale_user, monkeypatch):
+        plan_id = self._plan(db, cfg, store, stale_user)
+
+        class PlexApiNotFound(Exception):
+            pass
+
+        from plexcleaner.clients import PlexClient
+        monkeypatch.setattr(PlexClient, "unshare",
+                            lambda self, u: (_ for _ in ()).throw(
+                                PlexApiNotFound(f"Unable to find user {u}")))
+
+        c = authorized(store, db)
+        res = c.post(f"/api/plans/{plan_id}/execute", headers=csrf(c),
+                     json={"live": True, "confirm": "DELETE"})
+        assert res.status_code == 200, res.text
+        body = res.json()
+        assert body["failed"] == 1 and body["done"] == 0
+
+    def test_the_plan_page_still_renders_after_a_failed_step(self, store, db, cfg,
+                                                             stale_user, monkeypatch):
+        plan_id = self._plan(db, cfg, store, stale_user)
+        from plexcleaner.clients import PlexClient
+        monkeypatch.setattr(PlexClient, "unshare",
+                            lambda self, u: (_ for _ in ()).throw(RuntimeError("boom")))
+        c = authorized(store, db)
+        c.post(f"/api/plans/{plan_id}/execute", headers=csrf(c),
+               json={"live": True, "confirm": "DELETE"})
+        assert c.get(f"/plans/{plan_id}").status_code == 200
