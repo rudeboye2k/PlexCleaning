@@ -367,6 +367,32 @@ In Container Manager, use **Project → Action → Build** after pulling.
 
 ---
 
+## Releases
+
+The version lives in exactly one place, `plexcleaner/__init__.py`;
+`pyproject.toml` reads it from there, and the CLI, the web UI footer and
+`/healthz` all report it. A test fails if those drift, or if the version has no
+section in [CHANGELOG.md](CHANGELOG.md).
+
+To cut a release:
+
+```bash
+# 1. bump the version and add its CHANGELOG section
+# 2. commit, then tag
+git tag -a v2.0.0 -m "2.0.0"
+git push origin v2.0.0
+```
+
+The tag makes CI publish `2.0.0` and `2.0` image tags alongside `latest`, so you
+can pin a known-good build:
+
+```yaml
+image: ghcr.io/rudeboye2k/plexcleaner:2.0.0   # instead of :latest
+```
+
+Pinning is worth doing once you have it working — `latest` moves under you on
+the next push to `main`.
+
 ## Development
 
 ```bash
@@ -376,7 +402,7 @@ python -m venv .venv
 .venv/bin/python -m pytest -q
 ```
 
-163 tests cover the rules engine, cross-service matching, plan building,
+247 tests cover the rules engine, cross-service matching, plan building,
 execution safety rails, the settings store's layering and persistence, an
 end-to-end scan against mocked HTTP for all five services, and the network,
 auth and CSRF guards.
