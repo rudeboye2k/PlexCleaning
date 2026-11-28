@@ -259,33 +259,77 @@ class PlexClient(HttpClient):
         shown = ", ".join(sorted(names)[:limit])
         return shown + (f", and {len(names) - limit} more" if len(names) > limit else "")
 
-    def unshare(self, username: str) -> dict[str, Any]:
-        """Revoke this server's libraries from a user, keeping the friendship."""
+    def _share_for_this_server(self, user):
+        """The user's share of *this* server, or None."""
         machine_id = self.machine_id
-        user = self._find_user(username)
         for share in getattr(user, "servers", []) or []:
             if str(getattr(share, "machineIdentifier", "")) == machine_id:
-                try:
-                    share.delete()
-                except Exception as exc:
-                    raise ClientError(self.service,
-                                      f"Plex refused to revoke the share for {username!r}: "
-                                      f"{type(exc).__name__}: {exc}") from exc
-                return {"unshared": username, "machine_id": machine_id}
-        # No share object to delete — fall back to removing every shared section.
-        server = next(
-            (r for r in self.account.resources() if str(getattr(r, "clientIdentifier", "")) == machine_id),
-            None,
-        )
-        if server is None:
+                return share
+        return None
+
+    def unshare(self, username: str) -> dict[str, Any]:
+        """Revoke this server's libraries from a user, keeping the friendship.
+
+        plexapi has no delete() on a server share, and updateFriend() with an
+        empty section list silently does nothing: it resolves [] to no section
+        ids, falls through its own guard and only logs a warning. The sections
+        actually shared have to be named for the revoke to happen, so they are
+        read off the share first.
+        """
+        machine_id = self.machine_id
+        user = self._find_user(username)
+
+        share = self._share_for_this_server(user)
+        if share is None:
             return {"unshared": username, "note": "user had no share on this server"}
+
         try:
-            self.account.updateFriend(user, server, sections=[], removeSections=True)
+            sections = [s.title for s in share.sections() if s.title]
         except Exception as exc:
             raise ClientError(self.service,
-                              f"Plex refused to remove shared libraries for {username!r}: "
+                              f"could not read the libraries shared with {username!r}: "
                               f"{type(exc).__name__}: {exc}") from exc
-        return {"unshared": username, "machine_id": machine_id, "via": "updateFriend"}
+
+        if not sections:
+            return {"unshared": username, "note": "no libraries were shared with this user"}
+
+        try:
+            self.account.updateFriend(user, machine_id, sections=sections,
+                                      removeSections=True)
+        except Exception as exc:
+            raise ClientError(self.service,
+                              f"Plex refused to revoke the share for {username!r}: "
+                              f"{type(exc).__name__}: {exc}") from exc
+
+        # updateFriend can return without raising and change nothing, so the
+        # result is confirmed rather than assumed.
+        gone = self._verify_unshared(username)
+        if gone is False:
+            raise ClientError(
+                self.service,
+                f"Plex still reports {username!r} as having access to this server "
+                f"after the revoke. Nothing else was changed; remove them in Plex "
+                f"directly and re-scan.",
+            )
+
+        result = {"unshared": username, "machine_id": machine_id, "sections": sections}
+        if gone is None:
+            # Say so rather than claim a success that was never checked.
+            result["note"] = ("Plex accepted the revoke but it could not be "
+                              "confirmed; check the user in Plex.")
+        return result
+
+    def _verify_unshared(self, username: str) -> bool | None:
+        """Is the share gone? True yes, False still there, None could not tell.
+
+        account.user() re-queries plex.tv on every call, so this sees current
+        state without dropping the cached account and forcing a re-auth.
+        """
+        try:
+            return self._share_for_this_server(self.account.user(username)) is None
+        except Exception as exc:
+            log.warning("could not confirm the share was revoked for %s: %s", username, exc)
+            return None
 
     def remove_friend(self, username: str) -> dict[str, Any]:
         user = self._find_user(username)

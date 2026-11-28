@@ -7,6 +7,22 @@ The version lives in one place, `plexcleaner/__init__.py`; `pyproject.toml` read
 it from there. Tagging a release as `vX.Y.Z` makes CI publish matching image tags
 alongside `latest`, so `ghcr.io/<owner>/plexcleaner:2.0.0` pins a known build.
 
+## 2.0.1 — 2026-11-28
+
+### Fixed
+
+- **Revoking a Plex share actually works.** It called `delete()` on the share
+  object, which plexapi has never had, so every user removal failed. It now
+  goes through `updateFriend`, naming the libraries currently shared — passing
+  an empty section list, as the fallback path did, resolves to no section ids
+  and makes plexapi log a warning and do nothing, which would have reported a
+  success that never happened.
+- The revoke is confirmed against plex.tv afterwards rather than assumed. If
+  the share is still there the step fails loudly; if plex.tv cannot be re-read,
+  the result says the revoke could not be confirmed instead of claiming it
+  worked. Confirming no longer drops the cached account, which was forcing a
+  full re-auth on every removal.
+
 ## 2.0.0 — 2026-11-28
 
 Everything since the first release. Major, because two changes need action from
